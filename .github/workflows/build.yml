@@ -1,11 +1,23 @@
 name: Build Beta Store APK
 on: workflow_dispatch
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: unzip -q Beta-Store-full.zip
+      - name: Tell the app which repository to check for updates
+        run: sed -i "s|__GITHUB_REPO__|${{ github.repository }}|" Beta-Store/app/src/main/java/com/orion/store/ui/MainViewModel.kt
+      - name: Set up the signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then echo "Add the KEYSTORE_BASE64 and KEYSTORE_PASSWORD secrets first"; exit 1; fi
+          echo "$KEYSTORE_BASE64" | base64 -d > Beta-Store/beta.keystore
+          printf 'storeFile=beta.keystore\nstorePassword=%s\nkeyAlias=beta\nkeyPassword=%s\n' "$KEYSTORE_PASSWORD" "$KEYSTORE_PASSWORD" > Beta-Store/keystore.properties
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -16,7 +28,15 @@ jobs:
         with:
           gradle-version: 9.7.0
       - run: gradle -p Beta-Store :app:assembleDebug --no-daemon
+      - name: Publish release for in-app updates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=$(grep -oP 'versionName = "\K[^"]+' Beta-Store/app/build.gradle.kts)
+          cp Beta-Store/app/build/outputs/apk/debug/app-debug.apk BetaStore.apk
+          gh release delete "v$V" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "v$V" BetaStore.apk --target "${{ github.sha }}" --title "Beta Store $V" --notes "Beta Store $V"
       - uses: actions/upload-artifact@v4
         with:
           name: Beta-Store-APK
-          path: Beta-Store/app/build/outputs/apk/debug/*.apk
+          path: BetaStore.apk
